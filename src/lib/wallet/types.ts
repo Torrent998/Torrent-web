@@ -18,8 +18,8 @@ export interface WalletAdapter {
 }
 
 export class WalletError extends Error {
-  constructor(public readonly code: "CANCELLED" | "UNAVAILABLE" | "INVALID", message: string) {
-    super(message);
+  constructor(public readonly code: "CANCELLED" | "UNAVAILABLE" | "INVALID", message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "WalletError";
   }
 }

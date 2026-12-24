@@ -1,6 +1,6 @@
 import { Account, Contract, Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { Intent } from "@/lib/api/schemas";
-import { toScVal } from "./scval";
+import { encodeDescriptorArgs } from "./scval";
 import type { WalletAdapter } from "./types";
 
 /**
@@ -20,8 +20,9 @@ export class TestWalletAdapter implements WalletAdapter {
   async signMessage(message: string) { return Buffer.from(this.kp.signMessage(message)).toString("base64"); }
   async signIntent(intent: Intent, networkPassphrase: string) {
     const d = intent.descriptor;
+    const args = encodeDescriptorArgs(d.args);
     const tx = new TransactionBuilder(new Account(this.kp.publicKey(), "1"), { fee: "100", networkPassphrase })
-      .addOperation(new Contract(d.contractId).call(d.function, ...d.args.map(toScVal)))
+      .addOperation(new Contract(d.contractId).call(d.function, ...args))
       .setTimeout(300).build();
     tx.sign(this.kp);
     return tx.toXDR();
