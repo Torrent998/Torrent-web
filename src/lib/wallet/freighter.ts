@@ -1,6 +1,6 @@
 import { Contract, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 import type { Intent } from "@/lib/api/schemas";
-import { toScVal } from "./scval";
+import { encodeDescriptorArgs } from "./scval";
 import { WalletError, type WalletAdapter } from "./types";
 
 interface FreighterError { code: number; message: string }
@@ -31,9 +31,10 @@ export class RpcTxPreparer implements TxPreparer {
   constructor(rpcUrl: string) { this.server = new rpc.Server(rpcUrl, { allowHttp: rpcUrl.startsWith("http://localhost") }); }
   async prepare(intent: Intent, source: string, networkPassphrase: string): Promise<string> {
     const d = intent.descriptor;
+    const args = encodeDescriptorArgs(d.args);
     const account = await this.server.getAccount(source);
     const tx = new TransactionBuilder(account, { fee: "100000", networkPassphrase })
-      .addOperation(new Contract(d.contractId).call(d.function, ...d.args.map(toScVal)))
+      .addOperation(new Contract(d.contractId).call(d.function, ...args))
       .setTimeout(300).build();
     return (await this.server.prepareTransaction(tx)).toXDR();
   }
@@ -109,10 +110,14 @@ export class FreighterWalletAdapter implements WalletAdapter {
   async signIntent(intent: Intent, networkPassphrase: string) {
     const address = this.mine();
     if (networkPassphrase !== this.expectedPassphrase) throw new WalletError("INVALID", "Network mismatch between the app and the wallet adapter.");
+    encodeDescriptorArgs(intent.descriptor.args);
     await this.checkNetwork();
     let unsigned: string;
     try { unsigned = await this.preparer.prepare(intent, address, networkPassphrase); }
-    catch (e) { throw new WalletError("UNAVAILABLE", `Could not prepare the transaction (simulation failed or RPC unreachable): ${e instanceof Error ? e.message : "unknown error"}`); }
+    catch (e) {
+      if (e instanceof WalletError) throw e;
+      throw new WalletError("UNAVAILABLE", `Could not prepare the transaction (simulation failed or RPC unreachable): ${e instanceof Error ? e.message : "unknown error"}`, { cause: e });
+    }
     const r = await this.api.signTransaction(unsigned, { networkPassphrase, address });
     fail(r.error, "Freighter did not sign the transaction");
     if (r.signerAddress && r.signerAddress !== address) throw new WalletError("INVALID", "Freighter signed with a different account.");
