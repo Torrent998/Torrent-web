@@ -11,12 +11,30 @@ export class ApiError extends Error {
 }
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+export type DelayFn = (ms: number) => Promise<void>;
 export interface ClientOptions { baseUrl: string; getToken: () => string | null; fetchImpl?: FetchLike; newKey?: () => string; timeoutMs?: number }
+export interface RetryOptions { maxAttempts?: number; baseDelayMs?: number; backoffFactor?: number; jitterRatio?: number; random?: () => number; delayImpl?: DelayFn }
+
+const DEFAULT_MAX_ATTEMPTS = 3;
+const DEFAULT_BASE_DELAY_MS = 250;
+const DEFAULT_BACKOFF_FACTOR = 3;
+const DEFAULT_JITTER_RATIO = 0.2;
+const defaultDelay: DelayFn = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 export class ApiClient {
   private readonly f: FetchLike;
-  constructor(private readonly o: ClientOptions) {
+  private readonly delay: DelayFn;
+  constructor(private readonly o: ClientOptions, private readonly retry: RetryOptions = {}) {
     this.f = o.fetchImpl ?? ((i, init) => fetch(i, init));
+    this.delay = retry.delayImpl ?? defaultDelay;
+  }
+
+  private backoffDelayMs(attempt: number): number {
+    const base = (this.retry.baseDelayMs ?? DEFAULT_BASE_DELAY_MS) * Math.pow(this.retry.backoffFactor ?? DEFAULT_BACKOFF_FACTOR, attempt);
+    const ratio = Math.max(0, Math.min(1, this.retry.jitterRatio ?? DEFAULT_JITTER_RATIO));
+    const rand = (this.retry.random ?? Math.random)();
+    const jittered = base * (1 - ratio + 2 * ratio * rand);
+    return Math.max(0, Math.round(jittered));
   }
 
   private async call<T>(method: "GET" | "POST", path: string, schema: z.ZodType<T>, opts: { body?: unknown; idempotent?: boolean; key?: string; anonymous?: boolean } = {}): Promise<T> {
@@ -26,10 +44,24 @@ export class ApiClient {
     if (token && !opts.anonymous) headers["authorization"] = `Bearer ${token}`;
     if (opts.body !== undefined) headers["content-type"] = "application/json";
     if (opts.idempotent) headers["idempotency-key"] = opts.key ?? (this.o.newKey ?? defaultKey)();
+    const body = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+    const canRetry = method === "GET" || (method === "POST" && opts.idempotent === true);
+    const maxAttempts = canRetry ? Math.max(1, this.retry.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) : 1;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.attemptOnce(method, path, headers, body, schema);
+      } catch (err) {
+        if (!(err instanceof ApiError) || !err.retryable || attempt + 1 >= maxAttempts) throw err;
+        await this.delay(this.backoffDelayMs(attempt));
+      }
+    }
+  }
+
+  private async attemptOnce<T>(method: "GET" | "POST", path: string, headers: Record<string, string>, body: string | undefined, schema: z.ZodType<T>): Promise<T> {
     let res: Response;
     try {
       res = await this.f(this.o.baseUrl + path, {
-        method, headers, ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+        method, headers, ...(body !== undefined ? { body } : {}),
         signal: AbortSignal.timeout(this.o.timeoutMs ?? 10_000),
       });
     } catch {
